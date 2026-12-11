@@ -1,0 +1,6 @@
+[submodule "framework"]
+	path = framework
+	url = https://github.com/gamebub/framework.git
+[submodule "third_party/MegaDrive_MiSTer"]
+	path = third_party/MegaDrive_MiSTer
+	url = https://github.com/MiSTer-devel/MegaDrive_MiSTer.git
