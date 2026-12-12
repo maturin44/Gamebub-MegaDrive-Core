@@ -35,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FRAMEWORK_ROOT = REPO_ROOT / "framework"
 DEFAULT_BUILD_DIR = REPO_ROOT / "build" / "openxc7"
 DEFAULT_PACKAGE_DIR = REPO_ROOT / "build" / "package"
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "output"
 
 PART = "xc7a100tcsg324-1"
 CORE_CLASS = "megadrive.HandheldMegaDrive"
@@ -281,12 +282,13 @@ def verify_bitstream(bit_path: Path, hs_path: Path | None) -> None:
         )
 
 
-def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path) -> None:
-    """Create SD-card-ready /sdcard/cores/Maturin44.MegaDrive/ directory and release zip."""
-    core_dir = package_dir / "cores" / CORE_ID
+def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path, output_dir: Path) -> None:
+    """Create SD-card-ready output/Maturin44.MegaDrive/ directory and release zip."""
+    core_dir = output_dir / CORE_ID
     if core_dir.exists():
         shutil.rmtree(core_dir)
     core_dir.mkdir(parents=True, exist_ok=True)
+    package_dir.mkdir(parents=True, exist_ok=True)
 
     meta_dir = REPO_ROOT / "metadata"
     for name in ("core.json", "files.json", "settings.json"):
@@ -298,7 +300,7 @@ def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path) -> Non
     # Copy uncompressed .bit (works on BOTH stock Game Bub v1.1.0 and GemOS)
     shutil.copy2(bit_path, core_dir / BITSTREAM_NAME)
 
-    # Also save .bit.hs alongside package dir for GemOS-only compact distribution
+    # Also save .bit.hs inside build/package for GemOS-only compact distribution
     if hs_path is not None and hs_path.exists():
         shutil.copy2(hs_path, package_dir / f"{BITSTREAM_NAME}.hs")
 
@@ -307,7 +309,7 @@ def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path) -> Non
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for file_path in sorted(core_dir.rglob("*")):
             if file_path.is_file():
-                arcname = file_path.relative_to(package_dir).as_posix()
+                arcname = f"cores/{CORE_ID}/{file_path.relative_to(core_dir).as_posix()}"
                 zf.write(file_path, arcname=arcname)
 
     print(f"Packaged SD-card core folder: {core_dir}")
@@ -318,6 +320,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build Gamebub-MegaDrive-Core via openXC7")
     parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR)
     parser.add_argument("--package-dir", type=Path, default=DEFAULT_PACKAGE_DIR)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--skip-chisel", action="store_true")
     parser.add_argument("--skip-synth", action="store_true")
     parser.add_argument("--skip-pnr", action="store_true")
@@ -735,7 +738,7 @@ write_json {json_path}
     verify_bitstream(bit_path, hs_path)
 
     # 9. Package SD-card-ready core bundle
-    package_core(bit_path, hs_path, package_dir)
+    package_core(bit_path, hs_path, package_dir, args.output_dir.resolve())
     return 0
 
 
