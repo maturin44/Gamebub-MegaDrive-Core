@@ -1,0 +1,13 @@
+{
+  "min_firmware": "1.1.0",
+  "metadata": {
+    "id": "Maturin44.MegaDrive",
+    "name": "Sega Mega Drive",
+    "author": "Maturin44",
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later"
+  },
+  "bitstreams": [
+    { "target": "gamebub_rev4", "filename": "megadrive_rev4.bit" }
+  ]
+}

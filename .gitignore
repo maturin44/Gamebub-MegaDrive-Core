@@ -1,5 +1,6 @@
 /out
 /build
+/rtl
 /sim/out
 *.vcd
 *.fst
