@@ -1,8 +1,16 @@
 // Mega Drive VDP -> Game Bub VideoV0 (320 x 224, 4:4:4 RGB) Bridge
 //
-// Captures each active VDP scanline into a 320x12 line buffer (centering H32
-// 256-pixel lines with 32 px black side borders and clamping H40 320-pixel
-// lines cleanly) and streams exact 320x224 frames to Game Bub HandheldTop.
+// Captures each active VDP scanline directly in the VDP's `clk_md` domain into
+// a dual-clock ping-pong 320x12 line buffer (centering H32 256-pixel lines with
+// 32 px black side borders and clamping H40 320-pixel lines cleanly) and streams
+// exact 320x224 frames to Game Bub HandheldTop in `clk_sys`.
+//
+// Improvements:
+//   - Direct `clk_md` pixel capture eliminates `vh_ph` / half-cycle clk_md->clk_sys
+//     pixel data crossings and any risk of EDCLK H40 phase jitter.
+//   - Nearest-4-bit RGB rounding preserves all 15 non-linear Mega Drive DAC
+//     Shadow/Normal/Highlight levels distinctly (0, 2, 3, ..., 15).
+//   - Race-free `de_h_rise` handling guarantees pixel 0 is never dropped.
 //
 // HandheldTop VideoV0 contract:
 //   - While vblank=1: hblank=1, dataEnable=0 (resets framebufferX/Y to 0).
@@ -14,7 +22,7 @@
 module md_video_bridge (
     input  wire       clk_md,      // 107.366 MHz (2x clk_sys, synchronous)
     input  wire       clk_sys,     // 53.683 MHz  (HandheldTop system clock)
-    input  wire       reset,
+    input  wire       reset,       // Synchronous reset in clk_sys domain
     input  wire       pause,       // Suppress frame updates while menu/overlay is open
 
     // Raw VDP outputs from md_board (clk_md domain)
@@ -37,85 +45,184 @@ module md_video_bridge (
     output reg        video_hblank,
     output reg        video_vblank
 );
-    // -------------------------------------------------------------------------
-    // Step 1: Hold VDP signals across 2 clk_md cycles (same technique as
-    // MegaDrive_MiSTer MegaDrive.sv:828-836) so clk_sys sees every vdp_hclk1
-    // edge cleanly with zero missed pixels.
-    // -------------------------------------------------------------------------
-    reg [3:0] vh_r, vh_g, vh_b;
-    reg       vh_hs_n, vh_vs_n, vh_hclk1, vh_de_h, vh_de_v, vh_rs1, vh_m2;
-    reg       vh_ph = 1'b0;
-    reg       vh_h1d = 1'b0;
-
-    always @(posedge clk_md) begin
-        vh_h1d <= vdp_hclk1;
-        vh_ph  <= ~vh_ph & (vh_h1d == vdp_hclk1);
-        if (vh_ph) begin
-            vh_r     <= vdp_r[7:4];
-            vh_g     <= vdp_g[7:4];
-            vh_b     <= vdp_b[7:4];
-            vh_hs_n  <= vdp_hs_n;
-            vh_vs_n  <= vdp_vs_n;
-            vh_hclk1 <= vdp_hclk1;
-            vh_de_h  <= vdp_de_h;
-            vh_de_v  <= vdp_de_v;
-            vh_rs1   <= vdp_rs1;
-            vh_m2    <= vdp_m2;
+    // Nearest-4-bit rounding for 8-bit non-linear Mega Drive DAC output:
+    // Maps all 15 MD Shadow/Normal/Highlight levels (0,27,49,67,84,100,114,
+    // 128,142,156,172,188,206,228,255) to distinct 4-bit levels (0,2..15).
+    function automatic [3:0] round4(input [7:0] c);
+        begin
+            round4 = (&c[7:4]) ? 4'd15 : (c[7:4] + {3'b000, c[3]});
         end
-    end
+    endfunction
 
     // -------------------------------------------------------------------------
-    // Step 2: Capture active pixels in clk_sys into a ping-pong 320x12 line
-    // buffer (2 x 320 x 12 = 7680 bits -> 1 RAMB18E1).
+    // Dual-clock Ping-Pong Line Buffer: 2 x 320 x 12 = 7,680 bits (1 RAMB18E1)
+    //   Port A (clk_md):  capture active VDP scanline pixels
+    //   Port B (clk_sys): emit 320 pixels/line to HandheldTop VideoV0
     // -------------------------------------------------------------------------
-    reg [11:0] linebuf [0:639]; // bank 0: [0..319], bank 1: [320..639]
+    (* ram_style = "block" *) reg [11:0] linebuf [0:639];
 
-    reg       hclk1_d, de_h_d, de_v_d, vs_n_d;
-    wire      pix_ce     = ~hclk1_d & vh_hclk1;
-    wire      de_h_rise  = ~de_h_d  & vh_de_h;
-    wire      de_h_fall  =  de_h_d  & ~vh_de_h;
-    wire      vs_fall    =  vs_n_d  & ~vh_vs_n;
-
-    reg [8:0] cap_x;           // Pixel count within current active line
-    reg [8:0] cap_y;           // Active line count within current frame
-    reg       cap_bank;        // Ping-pong bank currently being captured
-    reg       cap_h32;         // Latched !vdp_rs1 for current line
-    reg       cap_v30;         // Latched vdp_m2 for current frame
-    reg       cap_line_active; // Pixels captured during current scanline
-    reg       frame_has_lines; // At least one active line captured this frame
-
-    // Emission state machine (reads opposite ping-pong bank at clk_sys rate)
-    localparam [2:0]
-        EMIT_VBLANK    = 3'd0,
-        EMIT_WAIT_LINE = 3'd1,
-        EMIT_PRE_LINE  = 3'd2,
-        EMIT_PIXELS    = 3'd3,
-        EMIT_HBLANK    = 3'd4,
-        EMIT_VBLANK_END = 3'd5;
-
-    reg [2:0]  emit_state;
-    reg [8:0]  emit_x;       // 0..319
-    reg [7:0]  emit_y;       // 0..223
-    reg        emit_bank;
-    reg        emit_h32;
-    reg        emit_blank_line; // 1 = emit black padding line (e.g., Mode 4 192-line)
-    reg        line_ready;      // Handshake: capture finished a line for emitter
-    reg        line_ready_bank;
-    reg        line_ready_h32;
-    reg        frame_end_req;   // VSync seen; finish remaining lines then enter vblank
-
-    reg [9:0]  lb_rd_addr;
-    reg [11:0] lb_rd_data;
     reg        lb_we;
-    reg [9:0]  lb_wr_addr;
+    reg  [9:0] lb_wr_addr;
     reg [11:0] lb_wr_data;
 
-    always @(posedge clk_sys) begin
+    always @(posedge clk_md) begin
         if (lb_we) begin
             linebuf[lb_wr_addr] <= lb_wr_data;
         end
+    end
+
+    reg  [9:0] lb_rd_addr;
+    reg [11:0] lb_rd_data;
+
+    always @(posedge clk_sys) begin
         lb_rd_data <= linebuf[lb_rd_addr];
     end
+
+    // -------------------------------------------------------------------------
+    // Step 1: Capture Side (clk_md domain, 100% synchronous to Nuked-MD VDP)
+    // -------------------------------------------------------------------------
+    reg [1:0] rst_md_sync   = 2'b11;
+    reg [1:0] pause_md_sync = 2'b00;
+    wire      rst_md        = rst_md_sync[1];
+    wire      pause_md      = pause_md_sync[1];
+
+    always @(posedge clk_md) begin
+        rst_md_sync   <= {rst_md_sync[0], reset};
+        pause_md_sync <= {pause_md_sync[0], pause};
+    end
+
+    // Register raw VDP outputs on clk_md to decouple VDP routing from capture logic
+    reg [3:0] vr_d, vg_d, vb_d;
+    reg       hclk1_r, de_h_r, de_v_r, vs_n_r, rs1_r, m2_r;
+    reg       hclk1_d, de_h_d, vs_n_d;
+
+    wire      pix_ce    = ~hclk1_d & hclk1_r;
+    wire      de_h_rise = ~de_h_d  & de_h_r;
+    wire      de_h_fall =  de_h_d  & ~de_h_r;
+    wire      vs_fall   =  vs_n_d  & ~vs_n_r;
+
+    reg [8:0] cap_x;
+    reg [8:0] cap_y;
+    reg       cap_bank;
+    reg       cap_h32;
+    reg       cap_v30;
+    reg       cap_line_active;
+    reg       frame_has_lines;
+
+    // Toggle handshakes to clk_sys (held stable >= 30 us before opposite bank reused)
+    reg       cap_line_tog;
+    reg       cap_line_bank;
+    reg       cap_line_h32;
+    reg       cap_frame_end_tog;
+
+    // V30 (240 lines) vertical crop offset = 8 lines top/bottom -> middle 224 lines
+    wire [8:0] v_skip_top         = cap_v30 ? 9'd8 : 9'd0;
+    wire       cap_line_in_window = (cap_y >= v_skip_top) && (cap_y < (v_skip_top + 9'd224));
+    wire [8:0] cur_cap_x          = de_h_rise ? 9'd0 : cap_x;
+
+    always @(posedge clk_md) begin
+        vr_d    <= round4(vdp_r);
+        vg_d    <= round4(vdp_g);
+        vb_d    <= round4(vdp_b);
+        hclk1_r <= vdp_hclk1;
+        de_h_r  <= vdp_de_h;
+        de_v_r  <= vdp_de_v;
+        vs_n_r  <= vdp_vs_n;
+        rs1_r   <= vdp_rs1;
+        m2_r    <= vdp_m2;
+
+        if (rst_md) begin
+            hclk1_d           <= 1'b0;
+            de_h_d            <= 1'b0;
+            vs_n_d            <= 1'b1;
+            cap_x             <= 9'd0;
+            cap_y             <= 9'd0;
+            cap_bank          <= 1'b0;
+            cap_h32           <= 1'b0;
+            cap_v30           <= 1'b0;
+            cap_line_active   <= 1'b0;
+            frame_has_lines   <= 1'b0;
+            lb_we             <= 1'b0;
+            lb_wr_addr        <= 10'd0;
+            lb_wr_data        <= 12'd0;
+            cap_line_tog      <= 1'b0;
+            cap_line_bank     <= 1'b0;
+            cap_line_h32      <= 1'b0;
+            cap_frame_end_tog <= 1'b0;
+        end else begin
+            hclk1_d <= hclk1_r;
+            de_h_d  <= de_h_r;
+            vs_n_d  <= vs_n_r;
+            lb_we   <= 1'b0;
+
+            if (vs_fall) begin
+                if (frame_has_lines) begin
+                    cap_frame_end_tog <= ~cap_frame_end_tog;
+                end
+                cap_y           <= 9'd0;
+                cap_x           <= 9'd0;
+                cap_v30         <= m2_r;
+                cap_line_active <= 1'b0;
+                frame_has_lines <= 1'b0;
+            end else begin
+                if (de_h_rise) begin
+                    cap_h32         <= ~rs1_r;
+                    cap_line_active <= 1'b0;
+                    if (!(de_v_r && pix_ce))
+                        cap_x <= 9'd0;
+                end
+
+                if (de_v_r && de_h_r && pix_ce) begin
+                    if (cur_cap_x < 9'd320) begin
+                        lb_we      <= 1'b1;
+                        lb_wr_addr <= (cap_bank ? 10'd320 : 10'd0) + {1'b0, cur_cap_x};
+                        lb_wr_data <= {vr_d, vg_d, vb_d};
+                    end
+                    cap_x           <= cur_cap_x + 9'd1;
+                    cap_line_active <= 1'b1;
+                end
+
+                if (de_h_fall && cap_line_active && (cap_x > 9'd16)) begin
+                    if (cap_line_in_window && !pause_md) begin
+                        cap_line_tog    <= ~cap_line_tog;
+                        cap_line_bank   <= cap_bank;
+                        cap_line_h32    <= cap_h32;
+                        cap_bank        <= ~cap_bank;
+                        frame_has_lines <= 1'b1;
+                    end
+                    cap_y           <= cap_y + 9'd1;
+                    cap_line_active <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // -------------------------------------------------------------------------
+    // Step 2: Emission Side (clk_sys domain -> Game Bub VideoV0 protocol)
+    // -------------------------------------------------------------------------
+    reg [2:0] line_tog_sync;
+    reg [2:0] fend_tog_sync;
+    wire      line_tog_edge = line_tog_sync[2] ^ line_tog_sync[1];
+    wire      fend_tog_edge = fend_tog_sync[2] ^ fend_tog_sync[1];
+
+    localparam [2:0]
+        EMIT_VBLANK     = 3'd0,
+        EMIT_WAIT_LINE  = 3'd1,
+        EMIT_PRE_LINE   = 3'd2,
+        EMIT_PIXELS     = 3'd3,
+        EMIT_HBLANK     = 3'd4,
+        EMIT_VBLANK_END = 3'd5;
+
+    reg [2:0] emit_state;
+    reg [8:0] emit_x;          // 0..319
+    reg [7:0] emit_y;          // 0..223
+    reg       emit_bank;
+    reg       emit_h32;
+    reg       emit_blank_line;
+    reg       line_ready;
+    reg       line_ready_bank;
+    reg       line_ready_h32;
+    reg       frame_end_req;
 
     // Compute read address 1 cycle ahead for synchronous BRAM read
     wire       h32_in_active = (!emit_h32) || (emit_x >= 9'd32 && emit_x < 9'd288);
@@ -130,26 +237,10 @@ module md_video_bridge (
             lb_rd_addr = (emit_bank ? 10'd320 : 10'd0) + {1'b0, rd_idx_next};
     end
 
-    // V30 (240 lines) vertical crop offset = 8 lines top/bottom -> displays middle 224 lines
-    wire [8:0] v_skip_top = cap_v30 ? 9'd8 : 9'd0;
-    wire       cap_line_in_window = (cap_y >= v_skip_top) && (cap_y < (v_skip_top + 9'd224));
-
     always @(posedge clk_sys) begin
         if (reset) begin
-            hclk1_d         <= 1'b0;
-            de_h_d          <= 1'b0;
-            de_v_d          <= 1'b0;
-            vs_n_d          <= 1'b1;
-            cap_x           <= 9'd0;
-            cap_y           <= 9'd0;
-            cap_bank        <= 1'b0;
-            cap_h32         <= 1'b0;
-            cap_v30         <= 1'b0;
-            cap_line_active <= 1'b0;
-            frame_has_lines <= 1'b0;
-            lb_we           <= 1'b0;
-            lb_wr_addr      <= 10'd0;
-            lb_wr_data      <= 12'd0;
+            line_tog_sync   <= 3'd0;
+            fend_tog_sync   <= 3'd0;
             line_ready      <= 1'b0;
             line_ready_bank <= 1'b0;
             line_ready_h32  <= 1'b0;
@@ -167,60 +258,25 @@ module md_video_bridge (
             video_hblank    <= 1'b1;
             video_vblank    <= 1'b1;
         end else begin
-            hclk1_d <= vh_hclk1;
-            de_h_d  <= vh_de_h;
-            de_v_d  <= vh_de_v;
-            vs_n_d  <= vh_vs_n;
-            lb_we   <= 1'b0;
+            line_tog_sync <= {line_tog_sync[1:0], cap_line_tog};
+            fend_tog_sync <= {fend_tog_sync[1:0], cap_frame_end_tog};
 
-            // --- Capture side ---
-            if (vs_fall) begin
-                if (frame_has_lines) begin
-                    frame_end_req <= 1'b1;
-                end
-                cap_y           <= 9'd0;
-                cap_x           <= 9'd0;
-                cap_v30         <= vh_m2;
-                cap_line_active <= 1'b0;
-                frame_has_lines <= 1'b0;
-            end else begin
-                if (de_h_rise) begin
-                    cap_x           <= 9'd0;
-                    cap_h32         <= ~vh_rs1;
-                    cap_line_active <= 1'b0;
-                end
-
-                if (vh_de_v && vh_de_h && pix_ce) begin
-                    if (cap_x < 9'd320) begin
-                        lb_we      <= 1'b1;
-                        lb_wr_addr <= (cap_bank ? 10'd320 : 10'd0) + {1'b0, cap_x};
-                        lb_wr_data <= {vh_r, vh_g, vh_b};
-                    end
-                    cap_x           <= cap_x + 9'd1;
-                    cap_line_active <= 1'b1;
-                end
-
-                if (de_h_fall && cap_line_active && (cap_x > 9'd16)) begin
-                    if (cap_line_in_window && !pause) begin
-                        line_ready      <= 1'b1;
-                        line_ready_bank <= cap_bank;
-                        line_ready_h32  <= cap_h32;
-                        cap_bank        <= ~cap_bank;
-                        frame_has_lines <= 1'b1;
-                    end
-                    cap_y           <= cap_y + 9'd1;
-                    cap_line_active <= 1'b0;
-                end
+            if (line_tog_edge) begin
+                line_ready      <= 1'b1;
+                line_ready_bank <= cap_line_bank;
+                line_ready_h32  <= cap_line_h32;
+            end
+            if (fend_tog_edge) begin
+                frame_end_req <= 1'b1;
             end
 
-            // --- Emission side (VideoV0 protocol) ---
             video_de <= 1'b0;
 
             case (emit_state)
                 EMIT_VBLANK: begin
-                    video_vblank <= 1'b1;
-                    video_hblank <= 1'b1;
-                    emit_y       <= 8'd0;
+                    video_vblank  <= 1'b1;
+                    video_hblank  <= 1'b1;
+                    emit_y        <= 8'd0;
                     frame_end_req <= 1'b0;
                     if (line_ready && !pause) begin
                         // Drop vblank first while hblank stays 1 so no spurious hblankEdge occurs

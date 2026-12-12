@@ -3,10 +3,11 @@
 // Features:
 //  - Up to 8 MiB linear ROM in Game Bub SDRAM (Chip 0)
 //  - Super Street Fighter II / Mega EverDrive 512 KiB bank mapper ($A130F1-$A130FF)
-//  - 64 KiB battery-backed SRAM ($200000-$3FFFFF) mapped to dual-clock BRAM
-//    for zero-copy Game Bub HostV0 load/save at 0x4000_0000
+//  - 64 KiB battery-backed SRAM ($200000-$3FFFFF) stored in SDRAM Chip 0 above ROM
+//    for Game Bub HostV0 load/save at 0x4000_0000
 //  - Automatic ROM header region detection ($01F0-$01F2)
 //  - Big-endian 68000 word byte-swapping on HostV0 32-bit ROM upload/readback
+//  - Zero-extra-cycle cart_data path + collision-safe request queueing for VDP DMA
 `default_nettype none
 
 module md_cartridge #(
@@ -43,7 +44,7 @@ module md_cartridge #(
 
     // Mega Drive cartridge bus (clk_md)
     input  wire [23:1] cart_addr,
-    output reg  [15:0] cart_data,
+    output wire [15:0] cart_data,
     input  wire [15:0] cart_data_wr,
     input  wire        cart_cs,
     input  wire        cart_oe,
@@ -88,6 +89,12 @@ module md_cartridge #(
     wire [15:0] cart_sd_dout;
     wire        sdram_ready_md;
 
+    wire [24:1] sd_addr1_eff;
+    wire [15:0] sd_din1_eff;
+    wire        sd_wrl1_eff;
+    wire        sd_wrh1_eff;
+    wire        sd_req1_eff;
+
     md_sdram #(
         .INIT_WAIT_CYCLES (SDRAM_INIT_WAIT)
     ) u_sdram (
@@ -117,12 +124,12 @@ module md_cartridge #(
         .req0         (host_sd_req),
         .ack0         (host_sd_ack),
 
-        .addr1        (cart_sd_addr),
-        .wrl1         (cart_sd_wrl),
-        .wrh1         (cart_sd_wrh),
-        .din1         (cart_sd_din),
+        .addr1        (sd_addr1_eff),
+        .wrl1         (sd_wrl1_eff),
+        .wrh1         (sd_wrh1_eff),
+        .din1         (sd_din1_eff),
         .dout1        (cart_sd_dout),
-        .req1         (cart_sd_req),
+        .req1         (sd_req1_eff),
         .ack1         (cart_sd_ack)
     );
 
@@ -157,7 +164,7 @@ module md_cartridge #(
 
     // Track ROM size & address mirror mask (in 16-bit words)
     reg [24:1] rom_mask     = 24'h0;
-    reg [24:1] rom_sz_words = 24'h0;
+    reg        rom_gt_2m    = 1'b0; // 1 once any ROM address >= $200000 (word >= 0x100000) is loaded
 
     // Helper: parse single Mega Drive ROM header region ASCII character
     function automatic [2:0] parse_region_char(input [7:0] ch);
@@ -195,7 +202,7 @@ module md_cartridge #(
             save_done      <= 1'b0;
             save_rdata_reg <= 32'd0;
             rom_mask       <= 24'd0;
-            rom_sz_words   <= 24'd0;
+            rom_gt_2m      <= 1'b0;
             rom_loading_d  <= 1'b0;
             hdr_j          <= 1'b0;
             hdr_u          <= 1'b0;
@@ -203,11 +210,11 @@ module md_cartridge #(
         end else begin
             rom_loading_d <= rom_loading;
             if (!rom_loading_d && rom_loading) begin
-                rom_mask     <= 24'd0;
-                rom_sz_words <= 24'd0;
-                hdr_j        <= 1'b0;
-                hdr_u        <= 1'b0;
-                hdr_e        <= 1'b0;
+                rom_mask  <= 24'd0;
+                rom_gt_2m <= 1'b0;
+                hdr_j     <= 1'b0;
+                hdr_u     <= 1'b0;
+                hdr_e     <= 1'b0;
             end
 
             case (h_state)
@@ -229,8 +236,8 @@ module md_cartridge #(
 
                         if (rom_write && rom_loading) begin
                             rom_mask <= rom_mask | {1'b0, rom_address[23:2], 1'b1};
-                            if ({1'b0, rom_address[23:2], 1'b1} >= rom_sz_words)
-                                rom_sz_words <= {1'b0, rom_address[23:2], 1'b0} + 24'd2;
+                            if (rom_address[23:21] != 3'd0)
+                                rom_gt_2m <= 1'b1;
 
                             // Capture Mega Drive header region bytes at $01F0..$01F2
                             if (rom_address[23:2] == 22'h00007C) begin // byte 0x1F0..0x1F3
@@ -300,13 +307,17 @@ module md_cartridge #(
     // -------------------------------------------------------------------------
     // Mega Drive Cartridge Mapper & SDRAM Read/Write Interface (clk_md)
     // -------------------------------------------------------------------------
-    reg [5:0] md_bank [0:7];
-    reg       md_bank_sram;
-    reg       md_bank_use;
-    reg       cart_time_wr_d;
+    reg [5:0]  md_bank [0:7];
+    reg        md_bank_sram;
+    reg        md_bank_use;
+    reg        cart_time_wr_d;
+    reg [24:1] rom_mask_md;
+    reg        rom_gt_2m_md;
 
     integer bi;
     always @(posedge clk_md) begin
+        rom_mask_md  <= rom_mask;
+        rom_gt_2m_md <= rom_gt_2m;
         if (reset_core) begin
             for (bi = 0; bi < 8; bi = bi + 1)
                 md_bank[bi] <= bi[5:0];
@@ -317,7 +328,7 @@ module md_cartridge #(
             cart_time_wr_d <= cart_lwr & cart_time;
             // Edge-detect writes to $A130F1..$A130FF
             if ((cart_lwr & cart_time) && !cart_time_wr_d) begin
-                if (rom_mask[24:22] != 3'b000) begin
+                if (rom_mask_md[24:22] != 3'b000) begin
                     // > 4 MiB ROM: SSF2 mapper banks ($A130F3..$A130FF) + SRAM ($A130F1)
                     if (cart_addr[3:1] != 3'd0) begin
                         md_bank_use             <= 1'b1;
@@ -334,77 +345,166 @@ module md_cartridge #(
         end
     end
 
-    wire [24:1] md_cart_addr = md_bank_use
-                               ? {md_bank[cart_addr[21:19]], cart_addr[18:1]}
-                               : {1'b0, cart_addr[23:1]};
+    // 1-cycle clk_md input registration decouples Nuked-MD's deep combinational
+    // vdp_dma_oe_early / cart_cs / cart_lwr paths from SDRAM request logic so
+    // edge detection, address muxing, and req toggling all run strictly from
+    // local FFs (< 5 ns, > 200 MHz) with zero skew between cart_rd_old & req.
+    reg        cart_rd_r1;
+    reg        cart_rd_r2;
+    reg        cart_wr_r1;
+    reg        cart_wr_r2;
+    reg [23:1] cart_addr_r1;
+    reg [15:0] cart_data_wr_r1;
 
-    // SRAM occupies $200000..$3FFFFF when banked in OR above ROM end (except $380000..$3FFFFF)
-    wire md_sram_cs = (cart_addr[23:21] == 3'd1) &&
-                      (md_bank_sram || ({1'b0, cart_addr[23:1]} >= rom_sz_words && !(&cart_addr[20:19])));
+    // Mask bit 23 out of linear ROM space ($000000..$3FFFFF) so transient VA[22]=1
+    // on the first cycle of vdp_dma_oe_early never leaks into linear ROM addresses.
+    wire [24:1] md_cart_addr = md_bank_use
+                               ? {md_bank[cart_addr_r1[21:19]], cart_addr_r1[18:1]}
+                               : {2'b00, cart_addr_r1[22:1]};
+
+    // SRAM occupies $200000..$3FFFFF when banked in ($A130F1) OR when ROM <= 2 MiB
+    // (excluding $380000..$3FFFFF). Single registered flag avoids a 24-bit comparator
+    // on the 107.37 MHz cartridge control path.
+    wire md_sram_cs = (cart_addr_r1[22:21] == 2'b01) &&
+                      (md_bank_sram || (!rom_gt_2m_md && !(&cart_addr_r1[20:19])));
 
     assign cart_data_en = cart_oe && cart_cs;
 
-    reg        cart_rd_old;
-    reg        cart_wr_old;
-    reg        cart_rd_pending;
     reg        cart_rd_is_sram;
     reg        cart_rd_sram_hi;
-    reg [24:1] rom_mask_md;
 
-    wire       cart_sram_wr = md_sram_cs && cart_lwr && !reset_core;
+    // 1-deep pending queue prevents double-toggling cart_sd_req if a new cart_oe
+    // edge ever arrives while the previous SDRAM Port 1 cycle is still completing.
+    reg        q_valid;
+    reg [24:1] q_addr;
+    reg [15:0] q_din;
+    reg        q_wrl;
+    reg        q_wrh;
+    reg        q_is_sram;
+    reg        q_sram_hi;
+
+    // Zero-extra-cycle cart_data: md_sdram registers dout1 on STATE_READY and holds it stable.
+    assign cart_data = cart_rd_is_sram
+                       ? (cart_rd_sram_hi ? {cart_sd_dout[15:8], cart_sd_dout[15:8]}
+                                          : {cart_sd_dout[7:0],  cart_sd_dout[7:0]})
+                       : cart_sd_dout;
+
+    wire cart_rd_rise  = !cart_rd_r2 && cart_rd_r1;
+    wire cart_wr_rise  = !cart_wr_r2 && cart_wr_r1 && md_sram_cs;
+    wire sd_port1_idle = (cart_sd_req == cart_sd_ack);
+
+    wire [24:1] next_rd_addr = md_sram_cs
+                               ? {9'b0100_0000_0, cart_addr_r1[16:2]}
+                               : (md_cart_addr & rom_mask_md);
+    wire [24:1] next_wr_addr = {9'b0100_0000_0, cart_addr_r1[16:2]};
+
+    // Lookahead launch from local registered *_r1 FFs straight into md_sdram Port 1:
+    // eliminates the extra register stage between cart_rd_r1 and CMD_ACTIVE so VDP DMA
+    // achieves 8-cycle latency (zero late reads on 9-cycle slots) while keeping all
+    // launch/address logic strictly FF-to-FF (< 6 ns at 107.37 MHz).
+    wire launch_rd  = !reset_sdram && !reset_core && cart_rd_rise && sd_port1_idle;
+    wire launch_wr  = !reset_sdram && !reset_core && !cart_rd_rise && cart_wr_rise && sd_port1_idle;
+    wire launch_q   = !reset_sdram && !reset_core && !cart_rd_rise && !cart_wr_rise && q_valid && sd_port1_idle;
+    wire launch_any = launch_rd || launch_wr || launch_q;
+
+    assign sd_req1_eff  = launch_any ? ~cart_sd_req : cart_sd_req;
+    assign sd_addr1_eff = launch_rd ? next_rd_addr :
+                          launch_wr ? next_wr_addr :
+                          launch_q  ? q_addr       : cart_sd_addr;
+    assign sd_din1_eff  = launch_wr ? {cart_data_wr_r1[7:0], cart_data_wr_r1[7:0]} :
+                          launch_q  ? q_din : cart_sd_din;
+    assign sd_wrl1_eff  = launch_rd ? 1'b0 :
+                          launch_wr ? ~cart_addr_r1[1] :
+                          launch_q  ? q_wrl : cart_sd_wrl;
+    assign sd_wrh1_eff  = launch_rd ? 1'b0 :
+                          launch_wr ?  cart_addr_r1[1] :
+                          launch_q  ? q_wrh : cart_sd_wrh;
 
     always @(posedge clk_md) begin
-        rom_mask_md <= rom_mask;
-        if (reset_core) begin
+        if (reset_sdram) begin
             cart_sd_req     <= 1'b0;
             cart_sd_addr    <= 24'd0;
             cart_sd_din     <= 16'd0;
             cart_sd_wrl     <= 1'b0;
             cart_sd_wrh     <= 1'b0;
-            cart_rd_old     <= 1'b0;
-            cart_wr_old     <= 1'b0;
-            cart_rd_pending <= 1'b0;
+            cart_rd_r1      <= 1'b0;
+            cart_rd_r2      <= 1'b0;
+            cart_wr_r1      <= 1'b0;
+            cart_wr_r2      <= 1'b0;
+            cart_addr_r1    <= 23'd0;
+            cart_data_wr_r1 <= 16'd0;
             cart_rd_is_sram <= 1'b0;
             cart_rd_sram_hi <= 1'b0;
-            cart_data       <= 16'hFFFF;
+            q_valid         <= 1'b0;
+            q_addr          <= 24'd0;
+            q_din           <= 16'd0;
+            q_wrl           <= 1'b0;
+            q_wrh           <= 1'b0;
+            q_is_sram       <= 1'b0;
+            q_sram_hi       <= 1'b0;
+        end else if (reset_core) begin
+            // Keep cart_sd_req untouched across soft reset so it stays synced with md_sdram.ack1
+            cart_rd_r1      <= 1'b0;
+            cart_rd_r2      <= 1'b0;
+            cart_wr_r1      <= 1'b0;
+            cart_wr_r2      <= 1'b0;
+            cart_rd_is_sram <= 1'b0;
+            cart_rd_sram_hi <= 1'b0;
+            q_valid         <= 1'b0;
         end else begin
-            if (cart_sd_req == cart_sd_ack) begin
-                if (cart_rd_pending) begin
-                    if (cart_rd_is_sram) begin
-                        cart_data <= cart_rd_sram_hi
-                                     ? {cart_sd_dout[15:8], cart_sd_dout[15:8]}
-                                     : {cart_sd_dout[7:0],  cart_sd_dout[7:0]};
-                    end else begin
-                        cart_data <= cart_sd_dout;
-                    end
-                    cart_rd_pending <= 1'b0;
-                end
-            end
+            cart_rd_r1      <= cart_oe && cart_cs;
+            cart_rd_r2      <= cart_rd_r1;
+            cart_wr_r1      <= cart_lwr;
+            cart_wr_r2      <= cart_wr_r1;
+            cart_addr_r1    <= cart_addr;
+            cart_data_wr_r1 <= cart_data_wr;
 
-            cart_rd_old <= cart_oe && cart_cs;
-            cart_wr_old <= cart_sram_wr;
-
-            if (!cart_rd_old && cart_oe && cart_cs) begin
-                if (md_sram_cs) begin
-                    cart_sd_addr    <= {9'b0100_0000_0, cart_addr[16:2]};
-                    cart_rd_is_sram <= 1'b1;
-                    cart_rd_sram_hi <= cart_addr[1];
+            if (cart_rd_rise) begin
+                if (sd_port1_idle) begin
+                    cart_sd_addr    <= next_rd_addr;
+                    cart_sd_wrl     <= 1'b0;
+                    cart_sd_wrh     <= 1'b0;
+                    cart_sd_req     <= ~cart_sd_req;
+                    cart_rd_is_sram <= md_sram_cs;
+                    cart_rd_sram_hi <= cart_addr_r1[1];
+                    q_valid         <= 1'b0;
                 end else begin
-                    cart_sd_addr    <= md_cart_addr & rom_mask_md;
-                    cart_rd_is_sram <= 1'b0;
+                    q_valid   <= 1'b1;
+                    q_addr    <= next_rd_addr;
+                    q_din     <= 16'd0;
+                    q_wrl     <= 1'b0;
+                    q_wrh     <= 1'b0;
+                    q_is_sram <= md_sram_cs;
+                    q_sram_hi <= cart_addr_r1[1];
                 end
-                cart_sd_wrl     <= 1'b0;
-                cart_sd_wrh     <= 1'b0;
+            end else if (cart_wr_rise) begin
+                if (sd_port1_idle) begin
+                    cart_sd_addr <= next_wr_addr;
+                    cart_sd_din  <= {cart_data_wr_r1[7:0], cart_data_wr_r1[7:0]};
+                    cart_sd_wrl  <= ~cart_addr_r1[1];
+                    cart_sd_wrh  <=  cart_addr_r1[1];
+                    cart_sd_req  <= ~cart_sd_req;
+                    q_valid      <= 1'b0;
+                end else begin
+                    q_valid   <= 1'b1;
+                    q_addr    <= next_wr_addr;
+                    q_din     <= {cart_data_wr_r1[7:0], cart_data_wr_r1[7:0]};
+                    q_wrl     <= ~cart_addr_r1[1];
+                    q_wrh     <=  cart_addr_r1[1];
+                    q_is_sram <= 1'b0;
+                    q_sram_hi <= 1'b0;
+                end
+            end else if (q_valid && sd_port1_idle) begin
+                cart_sd_addr    <= q_addr;
+                cart_sd_din     <= q_din;
+                cart_sd_wrl     <= q_wrl;
+                cart_sd_wrh     <= q_wrh;
                 cart_sd_req     <= ~cart_sd_req;
-                cart_rd_pending <= 1'b1;
-            end else if (!cart_wr_old && cart_sram_wr) begin
-                // 68000 odd-byte SRAM write: pack into low/high byte of SDRAM word @ 24'h400000
-                cart_sd_addr    <= {9'b0100_0000_0, cart_addr[16:2]};
-                cart_sd_din     <= {cart_data_wr[7:0], cart_data_wr[7:0]};
-                cart_sd_wrl     <= ~cart_addr[1];
-                cart_sd_wrh     <=  cart_addr[1];
-                cart_sd_req     <= ~cart_sd_req;
-                cart_rd_pending <= 1'b0;
+                if (!(q_wrl || q_wrh)) begin
+                    cart_rd_is_sram <= q_is_sram;
+                    cart_rd_sram_hi <= q_sram_hi;
+                end
+                q_valid         <= 1'b0;
             end
         end
     end

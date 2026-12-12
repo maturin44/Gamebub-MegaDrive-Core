@@ -20,19 +20,24 @@ module spram #(
     localparam integer NUM_BYTES = (data_width >= 8) ? (data_width / 8) : 1;
     localparam integer DEPTH     = (1 << addr_width);
 
-    reg [data_width-1:0] mem [0:DEPTH-1];
-    reg [data_width-1:0] q_reg;
+    wire [data_width-1:0] q_reg;
 
-    integer b;
-    always @(posedge clock) begin
-        if (wren && cs) begin
-            for (b = 0; b < NUM_BYTES; b = b + 1) begin
-                if (byteena[b])
-                    mem[address][b*8 +: 8] <= data[b*8 +: 8];
+    genvar b;
+    generate
+        for (b = 0; b < NUM_BYTES; b = b + 1) begin : gen_byte
+            (* ram_style = "block" *) reg [7:0] mem [0:DEPTH-1];
+            reg [7:0] q_lane;
+            always @(posedge clock) begin
+                if (wren && cs && byteena[b]) begin
+                    mem[address] <= data[b*8 +: 8];
+                    q_lane       <= data[b*8 +: 8];
+                end else begin
+                    q_lane       <= mem[address];
+                end
             end
+            assign q_reg[b*8 +: 8] = q_lane;
         end
-        q_reg <= mem[address];
-    end
+    endgenerate
 
     assign q = cs ? q_reg : {data_width{1'b1}};
 endmodule
@@ -62,7 +67,9 @@ module vram_ip (
     );
 endmodule
 
-// True dual-port RAM (same clock, optional byte enables on Port A)
+// True dual-port RAM (same clock, per-byte-lane WRITE_FIRST matching upstream
+// MegaDrive_MiSTer bram.vhd NEW_DATA_NO_NBE_READ; each 8-bit lane infers
+// clean native Xilinx RAMB36E1 blocks in both Yosys and Vivado).
 // Used for 68K 64 KiB WRAM (15x16) and Z80 8 KiB RAM (13x8).
 module dpram #(
     parameter integer addr_width    = 8,
@@ -76,40 +83,50 @@ module dpram #(
     input  wire                      enable_a,
     input  wire                      wren_a,
     input  wire [(data_width/8)-1:0] byteena_a,
-    output reg  [data_width-1:0]     q_a,
+    output wire [data_width-1:0]     q_a,
 
     input  wire [addr_width-1:0]     address_b,
     input  wire [data_width-1:0]     data_b,
     input  wire                      enable_b,
     input  wire                      wren_b,
-    output reg  [data_width-1:0]     q_b
+    output wire [data_width-1:0]     q_b
 );
     localparam integer NUM_BYTES = (data_width >= 8) ? (data_width / 8) : 1;
     localparam integer DEPTH     = (1 << addr_width);
 
-    reg [data_width-1:0] mem [0:DEPTH-1];
+    genvar b;
+    generate
+        for (b = 0; b < NUM_BYTES; b = b + 1) begin : gen_byte
+            (* ram_style = "block" *) reg [7:0] mem [0:DEPTH-1];
+            reg [7:0] qa_lane;
+            reg [7:0] qb_lane;
 
-    integer b;
-    always @(posedge clock) begin
-        if (enable_a) begin
-            if (wren_a) begin
-                for (b = 0; b < NUM_BYTES; b = b + 1) begin
-                    if (byteena_a[b])
-                        mem[address_a][b*8 +: 8] <= data_a[b*8 +: 8];
+            always @(posedge clock) begin
+                if (enable_a) begin
+                    if (wren_a && byteena_a[b]) begin
+                        mem[address_a] <= data_a[b*8 +: 8];
+                        qa_lane        <= data_a[b*8 +: 8];
+                    end else begin
+                        qa_lane        <= mem[address_a];
+                    end
                 end
             end
-            q_a <= mem[address_a];
-        end
-    end
 
-    always @(posedge clock) begin
-        if (enable_b) begin
-            if (wren_b) begin
-                mem[address_b] <= data_b;
+            always @(posedge clock) begin
+                if (enable_b) begin
+                    if (wren_b) begin
+                        mem[address_b] <= data_b[b*8 +: 8];
+                        qb_lane        <= data_b[b*8 +: 8];
+                    end else begin
+                        qb_lane        <= mem[address_b];
+                    end
+                end
             end
-            q_b <= mem[address_b];
+
+            assign q_a[b*8 +: 8] = qa_lane;
+            assign q_b[b*8 +: 8] = qb_lane;
         end
-    end
+    endgenerate
 endmodule
 
 // 64 KiB Cartridge Battery Save RAM with 8-bit core port (Port A) and

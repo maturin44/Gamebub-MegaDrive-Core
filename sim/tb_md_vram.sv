@@ -189,6 +189,52 @@ module tb_md_vram;
             $display("FAIL tight SC #2: got 0x%02x expected 0x%02x", dut_SD_o, (8'h01 ^ 8'h06));
             errors = errors + 1;
         end
+        SC = 0; SE = 1; step();
+
+        // 5. Copy-on-Write snapshot verification: load row 0x00 into serial port,
+        //    then overwrite cols 0..15 via Port A while shifting out SC!
+        //    Both dut and ref MUST shift out the original snapshotted values (0x00 ^ col),
+        //    while subsequent random reads return the newly written values (0xA0 ^ col).
+        RAS = 1; CAS = 1; WE = 1; OE = 0; SE = 1; SC = 0; AD = 8'h00;
+        step();
+        RAS = 0; step();
+        CAS = 0; AD = 8'h00; step();
+        OE = 1; step(); // ser_load row 0x00, col 0x00
+        CAS = 1; RAS = 1; SE = 0; step();
+
+        // Overwrite cols 0..7 BEFORE shifting them out
+        for (col = 0; col < 8; col = col + 1) begin
+            vram_write(8'h00, col[7:0], 8'hA0 ^ col[7:0]);
+            // Also rewrite col 0 a second time to verify dirty[] protects original snapshot
+            if (col == 0)
+                vram_write(8'h00, 8'h00, 8'h55);
+        end
+
+        // Shift out cols 0..15; also write col 9 on the same cycle SC steps col 8!
+        for (col = 0; col < 16; col = col + 1) begin
+            if (col == 8) begin
+                // Prepare write to row 0x00, col 0x09 while shifting col 8
+                RAS = 0; AD = 8'h00; step();
+                CAS = 0; AD = 8'h09; step();
+                WE = 0; AD = 8'hEE; RD_i = 8'hEE; SC = 1; step(); // simultaneous wr + ser_step!
+                WE = 1; CAS = 1; RAS = 1; SC = 0; step();
+            end else begin
+                SC = 1; step();
+                SC = 0; step();
+            end
+            if (dut_SD_o !== (8'h00 ^ col[7:0])) begin
+                $display("FAIL CoW snapshot col=%0d: got 0x%02x expected 0x%02x", col, dut_SD_o, (8'h00 ^ col[7:0]));
+                errors = errors + 1;
+            end
+        end
+        SE = 1; step();
+
+        // Verify random reads see the NEW written bytes
+        vram_read(8'h00, 8'h00, 8'h55);
+        for (col = 1; col < 8; col = col + 1) begin
+            vram_read(8'h00, col[7:0], 8'hA0 ^ col[7:0]);
+        end
+        vram_read(8'h00, 8'h09, 8'hEE);
 
         if (errors == 0)
             $display("PASS: tb_md_vram (0 errors across %0d cycle-exact comparisons)", checks);
