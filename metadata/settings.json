@@ -1,0 +1,73 @@
+{
+  "settings": [
+    {
+      "id": 0,
+      "label": "Reset",
+      "type": "action",
+      "address": "0x00002000",
+      "value": "0x1"
+    },
+    {
+      "id": 1,
+      "label": "Region",
+      "type": "list",
+      "address": "0x00002004",
+      "mask": "0xFFFFFFFC",
+      "default": "0x0",
+      "items": [
+        { "label": "Auto (Header)", "value": "0x0" },
+        { "label": "USA (NTSC)",    "value": "0x1" },
+        { "label": "Japan (NTSC)",  "value": "0x2" },
+        { "label": "Europe (PAL)",  "value": "0x3" }
+      ]
+    },
+    {
+      "id": 2,
+      "label": "Controller",
+      "type": "list",
+      "address": "0x00002004",
+      "mask": "0xFFFFFFFB",
+      "default": "0x4",
+      "items": [
+        { "label": "6-Button", "value": "0x4" },
+        { "label": "3-Button", "value": "0x0" }
+      ]
+    },
+    {
+      "id": 3,
+      "label": "Button Map",
+      "type": "list",
+      "address": "0x00002004",
+      "mask": "0xFFFFFFF7",
+      "default": "0x0",
+      "items": [
+        { "label": "Y=A B=B A=C", "value": "0x0" },
+        { "label": "B=A A=B R=C", "value": "0x8" }
+      ]
+    },
+    {
+      "id": 4,
+      "label": "FM Chip",
+      "type": "list",
+      "address": "0x00002004",
+      "mask": "0xFFFFFFEF",
+      "default": "0x0",
+      "items": [
+        { "label": "YM2612 (MD1)", "value": "0x0" },
+        { "label": "YM3438 (MD2)", "value": "0x10" }
+      ]
+    },
+    {
+      "id": 5,
+      "label": "Audio Filter",
+      "type": "list",
+      "address": "0x00002004",
+      "mask": "0xFFFFFFDF",
+      "default": "0x20",
+      "items": [
+        { "label": "On (Warm)",  "value": "0x20" },
+        { "label": "Off (Crisp)", "value": "0x0" }
+      ]
+    }
+  ]
+}
