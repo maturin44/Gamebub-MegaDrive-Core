@@ -1,0 +1,9 @@
+/out
+/build
+/sim/out
+*.vcd
+*.fst
+*.ghw
+*.cf
+__pycache__/
+*.pyc
