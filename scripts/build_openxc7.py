@@ -549,7 +549,11 @@ read_slang --top {TOP_MODULE} \\
     -v {cells_sim} \\
     -v {cells_xtra} \\
     {file_list_str}
-synth_xilinx -flatten -family xc7 -top {TOP_MODULE}
+# Disable DSP48E1 packing (-nodsp): Yosys XILINX_DSP miscompiles the
+# HandheldTop.framebufferY feedback pre-adder (framebufferY * 320),
+# collapsing framebufferY into a constant 1 so all 224 lines overwrite row 1.
+# All 5 multiplies in HandheldTop are constant *320/*360 shift-adds (~60 LUTs).
+synth_xilinx -flatten -nodsp -family xc7 -top {TOP_MODULE}
 delete t:$scopeinfo
 stat -tech xilinx
 write_json {json_path}

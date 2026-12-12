@@ -26,7 +26,7 @@ Copy the prebuilt [`output/Maturin44.MegaDrive/`](output/Maturin44.MegaDrive/) f
 ```
 
 - **Stock Game Bub v1.1.0 & GemOS:** `output/Maturin44.MegaDrive/` and `output/Maturin44.MegaDrive-rev4.zip` contain the uncompressed `megadrive_rev4.bit`, which works out of the box on both firmwares (`min_firmware: "1.1.0"`).
-- **GemOS compact option:** [`output/Maturin44.MegaDrive-rev4-gemos-hs.zip`](output/Maturin44.MegaDrive-rev4-gemos-hs.zip) bundles the Heatshrink-compressed `megadrive_rev4.bit.hs` (`~854 KB` vs `3.83 MB`) for faster boot on GemOS.
+- **GemOS compact option:** [`output/Maturin44.MegaDrive-rev4-gemos-hs.zip`](output/Maturin44.MegaDrive-rev4-gemos-hs.zip) bundles the Heatshrink-compressed `megadrive_rev4.bit.hs` (`~840 KB` vs `3.83 MB`) for faster boot on GemOS.
 - Place Mega Drive ROMs (`.md`, `.gen`, or `.bin`) anywhere on your SD card; `.sav` files are created automatically alongside each ROM.
 
 ## Controls & Core Settings
@@ -63,24 +63,24 @@ Key Game Bub Rev 4 adaptations (all outside the unmodified `framework/` and `thi
 - [`hdl/md_vram.sv`](hdl/md_vram.sv) — Cycle-exact 64 KiB True Dual-Port BRAM replacement for upstream `vram.v` (`16 RAMB36E1`, `63 FFs`, `65 LUTs` instead of `32 RAMB36E1` + 2048-bit shift latch + two 256:1 byte muxes; verified cycle-for-cycle against upstream `vram.v`).
 - [`hdl/md_sdram.sv`](hdl/md_sdram.sv) & [`hdl/md_cartridge.sv`](hdl/md_cartridge.sv) — 107.37 MHz 16-bit SDR SDRAM controller (Chip 0, CL=2, `tRCD = 3` cycles / 27.9 ns) serving both HostV0 ROM/Save transfers and 68000/VDP cartridge reads/writes + SSF2 banking.
 - [`hdl/md_video_bridge.sv`](hdl/md_video_bridge.sv), [`hdl/md_audio_bridge.sv`](hdl/md_audio_bridge.sv), [`hdl/md_pad_io.sv`](hdl/md_pad_io.sv) — Scanline double-buffer to `VideoV0`, stereo FM+PSG mixer/filter, and 3/6-button TH-polling pad state machines.
-- [`hdl/openxc7/xpm_shims.sv`](hdl/openxc7/xpm_shims.sv) & [`scripts/build_openxc7.py`](scripts/build_openxc7.py) — Behavioral Xilinx `xpm_*` CDC/FIFO shims and end-to-end openXC7 build, verification, and packaging pipeline.
+- [`hdl/openxc7/xpm_shims.sv`](hdl/openxc7/xpm_shims.sv) & [`scripts/build_openxc7.py`](scripts/build_openxc7.py) — Behavioral Xilinx `xpm_*` CDC/FIFO shims and end-to-end openXC7 build (`synth_xilinx -flatten -nodsp` to avoid Yosys `XILINX_DSP` pre-adder miscompilation on `HandheldTop.framebufferY`), verification, and packaging pipeline.
 
 Verified openXC7 implementation on `xc7a100tcsg324-1` (`0` routing errors, `0` hold violations):
 
 | Resource / Clock | Used / Achieved | Available / Target | Status |
 | --- | --- | --- | --- |
-| `SLICE_LUTX` | `18,905` (29%) | `63,400` | PASS |
-| `SLICE_FFX` | `17,519` (13%) | `126,800` | PASS |
+| `SLICE_LUTX` | `19,207` (30%) | `63,400` | PASS |
+| `SLICE_FFX` | `17,527` (14%) | `126,800` | PASS |
 | `RAMB36E1` / `RAMB18E1` | `92` (68%) / `14` (5%) | `135` / `270` | PASS |
-| `DSP48E1` / `MMCME2_ADV` | `5` (2%) / `2` (33%) | `240` / `6` | PASS |
-| `OSERDESE2` (HDMI TMDS) | `8` (3%) | `210` | PASS |
-| `clk_sys` | `94.08 MHz` | `53.68 MHz` | PASS (+75%) |
-| `clk_spi` | `178.16 MHz` | `150.31 MHz` | PASS (+18%) |
-| `clk_hdmi` / `clk_av` | `105.61` / `114.96 MHz` | `27.03` / `28.91 MHz` | PASS (4×) |
-| `md_sdram` (`clk_md` 1-cycle) | `128.6 MHz` (`7.78 ns`) | `107.37 MHz` (`9.31 ns`) | PASS (+20%) |
-| `md_video_bridge` (`clk_md`) | `136.2 MHz` (`7.34 ns`) | `107.37 MHz` (`9.31 ns`) | PASS (+27%) |
-| `clk_sys ↔ clk_md` crossings | `7.06 ns` / `8.42 ns` | `9.31 ns` | PASS |
-| Nuked-MD internal (`MCLK` 53.7 MHz) | `60.9 MHz` (`16.42 ns`) | `53.68 MHz` (`18.63 ns`) | PASS (+13%) |
+| `DSP48E1` / `MMCME2_ADV` | `0` (0%) / `2` (33%) | `240` / `6` | PASS |
+| `OSERDESE2` (HDMI TMDS) | `8` (4%) | `210` | PASS |
+| `clk_sys` | `90.59 MHz` | `53.68 MHz` | PASS (+69%) |
+| `clk_spi` | `175.35 MHz` | `150.31 MHz` | PASS (+17%) |
+| `clk_hdmi` / `clk_av` | `90.17` / `93.94 MHz` | `27.03` / `28.91 MHz` | PASS (3.3×) |
+| `md_sdram` (`clk_md` 1-cycle) | `158.7 MHz` (`6.30 ns`) | `107.37 MHz` (`9.31 ns`) | PASS (+48%) |
+| `md_video_bridge` (`clk_md`) | `121.4 MHz` (`8.23 ns`) | `107.37 MHz` (`9.31 ns`) | PASS (+13%) |
+| `clk_sys ↔ clk_md` crossings | `7.91 ns` / `9.18 ns` | `9.31 ns` | PASS |
+| Nuked-MD internal (`MCLK` 53.7 MHz) | `69.7 MHz` (`14.35 ns`) | `53.68 MHz` (`18.63 ns`) | PASS (+30%) |
 
 ## Building & Testing
 
