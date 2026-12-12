@@ -335,6 +335,7 @@ def main() -> int:
     parser.add_argument("--synth-only", action="store_true")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2)))
+    parser.add_argument("--gemos-hs", action="store_true", help="Also generate Heatshrink .bit.hs archive for GemOS")
     args = parser.parse_args()
 
     build_dir = args.build_dir.resolve()
@@ -733,21 +734,22 @@ write_json {json_path}
     insert_bitstream_metadata(bitstream, extra)
     bit_path.write_bytes(bitstream)
 
-    # 7. Compress with Heatshrink (W=9, L=6) for GemOS
+    # 7. Optional Heatshrink (W=9, L=6) compression for GemOS (--gemos-hs)
     hs_path: Path | None = None
-    try:
-        import heatshrink2
+    if args.gemos_hs:
+        try:
+            import heatshrink2
 
-        hs_path = build_dir / f"{BITSTREAM_NAME}.hs"
-        compressed = heatshrink2.encode(bytes(bitstream), window_sz2=9, lookahead_sz2=6)
-        hs_path.write_bytes(compressed)
-    except ImportError:
-        print("WARNING: heatshrink2 not installed; skipping .bit.hs compression")
+            hs_path = build_dir / f"{BITSTREAM_NAME}.hs"
+            compressed = heatshrink2.encode(bytes(bitstream), window_sz2=9, lookahead_sz2=6)
+            hs_path.write_bytes(compressed)
+        except ImportError:
+            print("WARNING: heatshrink2 not installed; skipping .bit.hs compression")
 
     # 8. Validate generated bitstreams
     verify_bitstream(bit_path, hs_path)
 
-    # 9. Package SD-card-ready core bundle
+    # 9. Package SD-card-ready core bundle (stock v1.1.0 uncompressed .bit works on both stock & GemOS)
     package_core(bit_path, hs_path, package_dir, args.output_dir.resolve())
     return 0
 
