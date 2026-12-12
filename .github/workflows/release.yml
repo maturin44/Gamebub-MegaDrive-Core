@@ -1,0 +1,85 @@
+name: Release Game Bub Mega Drive Core
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "output/Maturin44.MegaDrive-rev4.zip"
+      - "metadata/core.json"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-core-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify Rev 4 release zip and metadata
+        run: |
+          if [ ! -f "output/Maturin44.MegaDrive-rev4.zip" ]; then
+            echo "Expected output/Maturin44.MegaDrive-rev4.zip." >&2
+            exit 1
+          fi
+          if [ ! -f "metadata/core.json" ]; then
+            echo "Expected metadata/core.json." >&2
+            exit 1
+          fi
+          VERSION="$(jq -r '.metadata.version' metadata/core.json)"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
+            echo "Missing .metadata.version in metadata/core.json." >&2
+            exit 1
+          fi
+          ls -lh output/Maturin44.MegaDrive-rev4.zip
+          sha256sum output/Maturin44.MegaDrive-rev4.zip
+          unzip -l output/Maturin44.MegaDrive-rev4.zip
+          echo "VERSION=${VERSION}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(jq -r '.metadata.version' metadata/core.json)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          ZIP_SHA256="$(sha256sum output/Maturin44.MegaDrive-rev4.zip | awk '{print $1}')"
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            TAG="v${VERSION}-${SHORT_SHA}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+
+          cat > /tmp/release_notes.md <<EOF
+          Cycle-accurate **Nuked-MD** Sega Mega Drive / Genesis core (\`MiSTer-devel/MegaDrive_MiSTer\`) for **Game Bub Rev 4** (\`xc7a100tcsg324-1\`).
+
+          ### Installation (Stock Game Bub v1.1.0 Firmware & GemOS)
+          1. Download **\`Maturin44.MegaDrive-rev4.zip\`** below and extract it to the root of your Game Bub SD card so the layout is:
+             \`\`\`text
+             /sdcard/cores/Maturin44.MegaDrive/
+             ├── core.json
+             ├── files.json
+             ├── settings.json
+             └── megadrive_rev4.bit
+             \`\`\`
+          2. Place Mega Drive / Genesis ROMs (\`.md\`, \`.gen\`, or \`.bin\`) anywhere on your SD card. Battery saves (\`.sav\`, 64 KiB) are loaded and saved automatically alongside each ROM.
+
+          ### Checksum
+          - \`Maturin44.MegaDrive-rev4.zip\` SHA-256: \`${ZIP_SHA256}\`
+          EOF
+
+          gh release create "$TAG" "output/Maturin44.MegaDrive-rev4.zip" \
+            --target "$GITHUB_SHA" \
+            --title "Sega Mega Drive Core ${TAG} (Game Bub Rev 4)" \
+            --notes "$(cat /tmp/release_notes.md)" \
+            --generate-notes \
+            --latest
