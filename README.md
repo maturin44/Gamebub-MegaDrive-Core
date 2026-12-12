@@ -15,7 +15,7 @@ A port of the cycle-accurate [`MiSTer-devel/MegaDrive_MiSTer`](https://github.co
 
 ## Installing on Game Bub (SD Card)
 
-Copy the prebuilt [`output/Maturin44.MegaDrive/`](output/Maturin44.MegaDrive/) folder to `/sdcard/cores/` on your Game Bub SD card so the layout is:
+Copy the prebuilt [`output/Maturin44.MegaDrive/`](output/Maturin44.MegaDrive/) folder to `/sdcard/cores/` (or extract [`output/Maturin44.MegaDrive-rev4.zip`](output/Maturin44.MegaDrive-rev4.zip) to your SD card root) so the layout is:
 
 ```text
 /sdcard/cores/Maturin44.MegaDrive/
@@ -25,8 +25,8 @@ Copy the prebuilt [`output/Maturin44.MegaDrive/`](output/Maturin44.MegaDrive/) f
 └── megadrive_rev4.bit
 ```
 
-- **Stock Game Bub v1.1.0 & GemOS:** The uncompressed `megadrive_rev4.bit` works out of the box on both firmwares (`min_firmware: "1.1.0"`).
-- **GemOS compact option:** GemOS also supports Heatshrink-compressed bitstreams (`megadrive_rev4.bit.hs`, `~854 KB` vs `3.83 MB`, generated in `build/package/`). Replacing `megadrive_rev4.bit` with `megadrive_rev4.bit.hs` (leaving `core.json` unchanged) reduces SD usage and speeds up core loading on GemOS.
+- **Stock Game Bub v1.1.0 & GemOS:** `output/Maturin44.MegaDrive/` and `output/Maturin44.MegaDrive-rev4.zip` contain the uncompressed `megadrive_rev4.bit`, which works out of the box on both firmwares (`min_firmware: "1.1.0"`).
+- **GemOS compact option:** [`output/Maturin44.MegaDrive-rev4-gemos-hs.zip`](output/Maturin44.MegaDrive-rev4-gemos-hs.zip) bundles the Heatshrink-compressed `megadrive_rev4.bit.hs` (`~854 KB` vs `3.83 MB`) for faster boot on GemOS.
 - Place Mega Drive ROMs (`.md`, `.gen`, or `.bin`) anywhere on your SD card; `.sav` files are created automatically alongside each ROM.
 
 ## Controls & Core Settings

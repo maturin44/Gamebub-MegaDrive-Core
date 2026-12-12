@@ -283,7 +283,7 @@ def verify_bitstream(bit_path: Path, hs_path: Path | None) -> None:
 
 
 def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path, output_dir: Path) -> None:
-    """Create SD-card-ready output/Maturin44.MegaDrive/ directory and release zip."""
+    """Create SD-card-ready output/Maturin44.MegaDrive/ folder and downloadable zips."""
     core_dir = output_dir / CORE_ID
     if core_dir.exists():
         shutil.rmtree(core_dir)
@@ -300,17 +300,23 @@ def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path, output
     # Copy uncompressed .bit (works on BOTH stock Game Bub v1.1.0 and GemOS)
     shutil.copy2(bit_path, core_dir / BITSTREAM_NAME)
 
-    # Also save .bit.hs inside build/package for GemOS-only compact distribution
-    if hs_path is not None and hs_path.exists():
-        shutil.copy2(hs_path, package_dir / f"{BITSTREAM_NAME}.hs")
-
     # Build SD-card-ready zip archive (extract straight to SD root -> /cores/Maturin44.MegaDrive/)
-    zip_path = package_dir / f"{CORE_ID}-rev4.zip"
+    zip_path = output_dir / f"{CORE_ID}-rev4.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for file_path in sorted(core_dir.rglob("*")):
             if file_path.is_file():
                 arcname = f"cores/{CORE_ID}/{file_path.relative_to(core_dir).as_posix()}"
                 zf.write(file_path, arcname=arcname)
+
+    # Also build GemOS compact Heatshrink (.bit.hs) zip archive if available
+    if hs_path is not None and hs_path.exists():
+        shutil.copy2(hs_path, package_dir / f"{BITSTREAM_NAME}.hs")
+        hs_zip_path = output_dir / f"{CORE_ID}-rev4-gemos-hs.zip"
+        with zipfile.ZipFile(hs_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            for name in ("core.json", "files.json", "settings.json"):
+                zf.write(core_dir / name, arcname=f"cores/{CORE_ID}/{name}")
+            zf.write(hs_path, arcname=f"cores/{CORE_ID}/{BITSTREAM_NAME}.hs")
+        print(f"Packaged GemOS HS archive:    {hs_zip_path} ({hs_zip_path.stat().st_size:,} bytes)")
 
     print(f"Packaged SD-card core folder: {core_dir}")
     print(f"Packaged release archive:     {zip_path} ({zip_path.stat().st_size:,} bytes)")
