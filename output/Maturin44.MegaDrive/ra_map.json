@@ -1,0 +1,21 @@
+{
+  "console_id": 1,
+  "core_name": "Maturin44.MegaDrive",
+  "core_version": "0.1.1",
+  "probe_addr": "0x600FFFFC",
+  "probe_magic": "0x52414D44",
+  "regions": [
+    {
+      "ra_addr": "0x000000",
+      "size": "0x010000",
+      "fpga_addr": "0x60000000",
+      "swap": "none"
+    },
+    {
+      "ra_addr": "0x010000",
+      "size": "0x010000",
+      "fpga_addr": "0x40000000",
+      "swap": "none"
+    }
+  ]
+}

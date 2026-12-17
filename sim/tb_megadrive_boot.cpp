@@ -187,6 +187,9 @@ int main(int argc, char** argv) {
     dut.saveWrite = 0;
     dut.saveAddress = 0;
     dut.saveDataWrite = 0;
+    dut.raEnable = 0;
+    dut.raWrite = 0;
+    dut.raAddress = 0;
     dut.p1Buttons = 0;
     dut.p2Buttons = 0;
     dut.sdramDataIn = 0xFFFF;
@@ -386,6 +389,36 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "PASS: Full 68000 MegaDrive boot, 320x224 VDP colorbars, PSG audio, and SDRAM-backed SRAM verified!\n";
+    // 7. Verify RetroAchievements Read-Only 68K WRAM Tap (0x6000_0000) & RAMD magic
+    auto ra_read32 = [&](uint32_t off) -> uint32_t {
+        dut.raAddress = off & 0xFFFFFu;
+        dut.raWrite = 0;
+        dut.raEnable = 1;
+        int rt = 0;
+        do {
+            tick_sys();
+            rt++;
+        } while (!dut.raDone && rt < 200);
+        if (!dut.raDone) {
+            std::cerr << "FAIL: RA tap read timeout at 0x" << std::hex << off << std::dec << "\n";
+            std::exit(1);
+        }
+        uint32_t v = dut.raDataRead;
+        dut.raEnable = 0;
+        tick_sys();
+        return v;
+    };
+    const uint32_t ra_magic = ra_read32(0xFFFFCu);
+    const uint32_t ra_w0    = ra_read32(0x00000u);
+    const uint32_t ra_w4k   = ra_read32(0x04000u);
+    const uint32_t ra_lives = ra_read32(0x0FE10u);
+    printf("  RA Tap magic=0x%08X (exp 0x52414D44), WRAM[0]=0x%08X (exp 0x56781234), WRAM[0x4000]=0x%08X (exp 0xEF01ABCD), WRAM[0xFE10]=0x%08X (byte3 exp 0x99)\n",
+           ra_magic, ra_w0, ra_w4k, ra_lives);
+    if (ra_magic != 0x52414D44u || ra_w0 != 0x56781234u || ra_w4k != 0xEF01ABCDu || ((ra_lives >> 24) & 0xFFu) != 0x99u) {
+        std::cerr << "FAIL: RetroAchievements 68K WRAM tap verification mismatch!\n";
+        return 1;
+    }
+
+    std::cout << "PASS: Full 68000 MegaDrive boot, 320x224 VDP colorbars, PSG audio, SRAM, and RA 68K WRAM tap verified!\n";
     return 0;
 }

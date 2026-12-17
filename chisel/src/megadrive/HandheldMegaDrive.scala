@@ -140,6 +140,12 @@ object HandheldMegaDrive {
       val saveDataRead = Output(UInt(32.W))
       val saveDone = Output(Bool())
 
+      val raEnable = Input(Bool())
+      val raWrite = Input(Bool())
+      val raAddress = Input(UInt(20.W))
+      val raDataRead = Output(UInt(32.W))
+      val raDone = Output(Bool())
+
       val p1Buttons = Input(UInt(12.W))
       val p2Buttons = Input(UInt(12.W))
 
@@ -297,6 +303,13 @@ class HandheldMegaDrive extends Module with Core {
   saveInterface.dataRead := md.io.saveDataRead
   saveInterface.done := md.io.saveDone
 
+  val raInterface = Wire(new MemoryInterface(addressWidth = 28, dataWidth = 32))
+  md.io.raEnable := raInterface.enable
+  md.io.raWrite := raInterface.write
+  md.io.raAddress := raInterface.address(19, 0)
+  raInterface.dataRead := md.io.raDataRead
+  raInterface.done := md.io.raDone
+
   val regCommandHost = RegInit(VecInit(Seq.fill(8)(0.U(32.W))))
   val commandInterface = RegisterMap(
     addressWidth = 16,
@@ -317,6 +330,7 @@ class HandheldMegaDrive extends Module with Core {
       0x00.U(8.W) -> settingsInterface,
       0x3.U(4.W)  -> romInterface,
       0x4.U(4.W)  -> saveInterface,
+      0x6.U(4.W)  -> raInterface,
       0xF0.U(8.W) -> commandInterface,
     ),
     default = Some(defaultInterface),

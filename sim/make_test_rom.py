@@ -138,6 +138,16 @@ def build_rom() -> bytes:
     a.move_b_imm_abs_l(0x12, 0x00200005)
     a.move_b_imm_abs_l(0x34, 0x00200007)
 
+    # 1b. Write 68K WRAM test signatures for RetroAchievements RAM tap verification:
+    #   $FF0000..$FF0003 (A14=0): words 0x1234, 0x5678 -> RA LE u32 = 0x56781234
+    #   $FF4000..$FF4003 (A14=1): words 0xABCD, 0xEF01 -> RA LE u32 = 0xEF01ABCD
+    #   $FFFE12 (even 68K byte, Sonic lives): 0x99 -> RA addr 0x00FE13 (byte 3 of 0x00FE10)
+    a.movea_l_imm(2, 0x00FF0000)
+    a.move_l_imm_an(2, 0x12345678)
+    a.movea_l_imm(2, 0x00FF4000)
+    a.move_l_imm_an(2, 0xABCDEF01)
+    a.move_b_imm_abs_l(0x99, 0x00FFFE12)
+
     # 2. Setup A0 = VDP_DATA ($C00000), A1 = VDP_CTRL ($C00004)
     a.movea_l_imm(0, 0x00C00000)
     a.movea_l_imm(1, 0x00C00004)

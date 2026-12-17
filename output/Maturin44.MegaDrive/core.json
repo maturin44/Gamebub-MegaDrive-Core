@@ -4,7 +4,7 @@
     "id": "Maturin44.MegaDrive",
     "name": "Sega Mega Drive",
     "author": "Maturin44",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "license": "GPL-3.0-or-later"
   },
   "bitstreams": [

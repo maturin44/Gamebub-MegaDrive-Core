@@ -291,7 +291,10 @@ def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path, output
     package_dir.mkdir(parents=True, exist_ok=True)
 
     meta_dir = REPO_ROOT / "metadata"
-    for name in ("core.json", "files.json", "settings.json"):
+    meta_files = ["core.json", "files.json", "settings.json"]
+    if (meta_dir / "ra_map.json").exists():
+        meta_files.append("ra_map.json")
+    for name in meta_files:
         src = meta_dir / name
         # Validate JSON syntax before copying
         json.loads(src.read_text(encoding="utf-8"))
@@ -313,7 +316,7 @@ def package_core(bit_path: Path, hs_path: Path | None, package_dir: Path, output
         shutil.copy2(hs_path, package_dir / f"{BITSTREAM_NAME}.hs")
         hs_zip_path = output_dir / f"{CORE_ID}-rev4-gemos-hs.zip"
         with zipfile.ZipFile(hs_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            for name in ("core.json", "files.json", "settings.json"):
+            for name in meta_files:
                 zf.write(core_dir / name, arcname=f"cores/{CORE_ID}/{name}")
             zf.write(hs_path, arcname=f"cores/{CORE_ID}/{BITSTREAM_NAME}.hs")
         print(f"Packaged GemOS HS archive:    {hs_zip_path} ({hs_zip_path.stat().st_size:,} bytes)")

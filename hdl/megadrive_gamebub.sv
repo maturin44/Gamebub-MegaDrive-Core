@@ -37,6 +37,13 @@ module megadrive_gamebub #(
     output wire        [31:0] saveDataRead,
     output wire               saveDone,
 
+    // Host RetroAchievements read-only RAM tap (0x6000_0000: 64 KiB 68K WRAM + magic @ 0x600F_FFFC)
+    input  wire               raEnable,
+    input  wire               raWrite,
+    input  wire        [19:0] raAddress,
+    output reg         [31:0] raDataRead,
+    output reg                raDone,
+
     // Controls: {z, y, x, mode, start, c, b, a, up, down, left, right}
     input  wire        [11:0] p1Buttons,
     input  wire        [11:0] p2Buttons,
@@ -289,6 +296,112 @@ module megadrive_gamebub #(
         .res_z80             (res_z80)
     );
 
+    // -------------------------------------------------------------------------
+    // RetroAchievements Read-Only 68K WRAM Tap (0x6000_0000, zero CPU stalls)
+    // Uses idle Port B of u_ram_68k whenever !md_reset:
+    //   0x00000..0x0FFFF: 64 KiB 68K WRAM with Nuked-MD IA14 un-inverted and
+    //                     words packed {w1, w0} matching RA Mega Drive LE order.
+    //   0xFFFFC:          Capability magic 32'h52414D44 ("RAMD").
+    // -------------------------------------------------------------------------
+    reg        ra_req_sys    = 1'b0;
+    reg        ra_busy_sys   = 1'b0;
+    reg [13:0] ra_wbase_sys  = 14'd0;
+    reg        ra_ack_sys_d1 = 1'b0;
+    reg        ra_ack_sys    = 1'b0;
+
+    reg        ra_req_md_d1  = 1'b0;
+    reg        ra_req_md     = 1'b0;
+    reg        ra_ack_md     = 1'b0;
+    reg [1:0]  ra_md_state   = 2'd0;
+    reg [13:0] ra_wbase_md   = 14'd0;
+    reg        ra_md_hi      = 1'b0;
+    reg [15:0] ra_w0_md      = 16'd0;
+    reg [31:0] ra_rdata_md   = 32'd0;
+
+    wire [14:0] ram_68k_b_addr = md_reset ? ram_rst_a : {ra_wbase_md, ra_md_hi};
+    wire [15:0] ram_68k_b_q;
+
+    always @(posedge clk_sys) begin
+        if (reset) begin
+            ra_req_sys    <= 1'b0;
+            ra_busy_sys   <= 1'b0;
+            ra_wbase_sys  <= 14'd0;
+            ra_ack_sys_d1 <= 1'b0;
+            ra_ack_sys    <= 1'b0;
+            raDataRead    <= 32'd0;
+            raDone        <= 1'b0;
+        end else begin
+            ra_ack_sys_d1 <= ra_ack_md;
+            ra_ack_sys    <= ra_ack_sys_d1;
+            raDone        <= 1'b0;
+
+            if (ra_busy_sys) begin
+                if (ra_ack_sys == ra_req_sys) begin
+                    raDataRead  <= ra_rdata_md;
+                    raDone      <= 1'b1;
+                    ra_busy_sys <= 1'b0;
+                end
+            end else if (raEnable && !raDone) begin
+                if (!raWrite && (raAddress[19:2] == 18'h3FFFF)) begin
+                    raDataRead <= 32'h52414D44; // "RAMD"
+                    raDone     <= 1'b1;
+                end else if (raWrite || (raAddress[19:16] != 4'h0)) begin
+                    raDataRead <= 32'd0;
+                    raDone     <= 1'b1;
+                end else begin
+                    // Un-invert Nuked-MD IA14 (VA[13] = byte address bit 14)
+                    ra_wbase_sys <= {raAddress[15], ~raAddress[14], raAddress[13:2]};
+                    ra_req_sys   <= ~ra_req_sys;
+                    ra_busy_sys  <= 1'b1;
+                end
+            end
+        end
+    end
+
+    always @(posedge clk_md) begin
+        if (reset) begin
+            ra_req_md_d1 <= 1'b0;
+            ra_req_md    <= 1'b0;
+            ra_ack_md    <= 1'b0;
+            ra_md_state  <= 2'd0;
+            ra_wbase_md  <= 14'd0;
+            ra_md_hi     <= 1'b0;
+            ra_w0_md     <= 16'd0;
+            ra_rdata_md  <= 32'd0;
+        end else begin
+            ra_req_md_d1 <= ra_req_sys;
+            ra_req_md    <= ra_req_md_d1;
+
+            case (ra_md_state)
+                2'd0: begin // IDLE
+                    if (ra_req_md != ra_ack_md) begin
+                        if (md_reset) begin
+                            ra_rdata_md <= 32'd0;
+                            ra_ack_md   <= ra_req_md;
+                        end else begin
+                            ra_wbase_md <= ra_wbase_sys;
+                            ra_md_hi    <= 1'b0;
+                            ra_md_state <= 2'd1;
+                        end
+                    end
+                end
+                2'd1: begin // BRAM reading w0; advance address to w1
+                    ra_md_hi    <= 1'b1;
+                    ra_md_state <= 2'd2;
+                end
+                2'd2: begin // ram_68k_b_q holds w0; BRAM reading w1
+                    ra_w0_md    <= ram_68k_b_q;
+                    ra_md_state <= 2'd3;
+                end
+                default: begin // ram_68k_b_q holds w1
+                    ra_rdata_md <= {ram_68k_b_q, ra_w0_md};
+                    ra_ack_md   <= ra_req_md;
+                    ra_md_state <= 2'd0;
+                end
+            endcase
+        end
+    end
+
     dpram #(
         .addr_width (15),
         .data_width (16)
@@ -300,11 +413,11 @@ module megadrive_gamebub #(
         .wren_a    (ram_68k_wren),
         .byteena_a (ram_68k_byteena),
         .q_a       (ram_68k_o),
-        .address_b (ram_rst_a),
+        .address_b (ram_68k_b_addr),
         .data_b    (16'h0000),
         .enable_b  (1'b1),
         .wren_b    (md_reset),
-        .q_b       ()
+        .q_b       (ram_68k_b_q)
     );
 
     dpram #(
