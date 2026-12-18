@@ -89,7 +89,10 @@ module megadrive_gamebub #(
     reg [4:0]  rst_cnt    = 5'd0;
     reg        soft_rst_d = 1'b0;
 
-    wire any_hard_reset = reset || coreReset || romLoading;
+    reg reset_md = 1'b1;
+    always @(posedge clk_md) reset_md <= reset;
+
+    wire any_hard_reset = reset_md || coreReset || romLoading;
 
     always @(posedge clk_md) begin
         ram_rst_a  <= ram_rst_a + 15'd1;

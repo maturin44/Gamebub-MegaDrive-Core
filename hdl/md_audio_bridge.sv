@@ -83,8 +83,14 @@ module md_audio_bridge (
         end
     end
 
-    // 2. Mix FM + PSG (PSG is unsigned 0..0x3FFF; center & scale cleanly with headroom)
-    wire signed [16:0] psg_s    = $signed({1'b0, PSG}) + $signed({2'b00, PSG[15:1]});
+    // 2. Mix FM + PSG (register PSG in clk_sys to decouple clk_md -> clk_sys timing;
+    //    PSG is unsigned 0..0x3FFF; center & scale cleanly with headroom)
+    reg [15:0] psg_r;
+    always @(posedge clk) begin
+        if (reset) psg_r <= 16'd0;
+        else       psg_r <= PSG;
+    end
+    wire signed [16:0] psg_s    = $signed({1'b0, psg_r}) + $signed({2'b00, psg_r[15:1]});
     wire signed [17:0] mix_l_18 = $signed({{2{md_fm_l[15]}}, md_fm_l}) + $signed({psg_s[16], psg_s});
     wire signed [17:0] mix_r_18 = $signed({{2{md_fm_r[15]}}, md_fm_r}) + $signed({psg_s[16], psg_s});
 

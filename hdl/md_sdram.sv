@@ -30,7 +30,7 @@ module md_sdram #(
     // Physical SDRAM pins (SdramV0 Chip 0)
     input  wire [15:0] SDRAM_DQ_IN,
     output reg  [15:0] SDRAM_DQ_OUT,
-    output reg         SDRAM_DQ_OE,
+    (* max_fanout = 1 *) output reg SDRAM_DQ_OE,
     output reg  [12:0] SDRAM_A,
     output reg  [1:0]  SDRAM_DQM,    // {UDQM, LDQM}
     output reg  [1:0]  SDRAM_BA,

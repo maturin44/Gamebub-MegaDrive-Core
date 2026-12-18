@@ -15,7 +15,7 @@ object HandheldMegaDrive {
    * MMCM VCO = 50 MHz / 4 * 60.125 = 751.5625 MHz.
    *   clk_sys       = VCO / 14 = 53.683036 MHz (-0.019% vs NTSC 53.693175 MHz)
    *   clk_md / ram  = VCO / 7  = 107.366071 MHz (exact 2x synchronous)
-   *   clk_sdram_out = VCO / 7  @ 270.0 deg (matches Game Bub Rev 4 SDR SDRAM timing)
+   *   clk_sdram_out = VCO / 7  @ 180.0 deg (with ODDR+OBUF delay, centers Game Bub Rev 4 SDR SDRAM setup/hold and CL=2 reads)
    *   clk_spi       = VCO / 5  = 150.312500 MHz (15x 10 MHz read, 7.5x 20 MHz write)
    *   clk_display   = VCO / 26 = 28.906250 MHz (within ILI9806E 25.8..35.0 MHz range)
    */
@@ -25,7 +25,7 @@ object HandheldMegaDrive {
 
   val systemDivider = 14
   val mdDivider = 7
-  val sdramOutPhase = 270.0
+  val sdramOutPhase = 180.0
   val spiDivider = 5
 
   /** NTSC Mega Drive frame: 3420 MCLK cycles/line * 262 lines = 896,040 MCLK cycles. */

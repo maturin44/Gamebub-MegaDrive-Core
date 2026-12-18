@@ -95,12 +95,16 @@ module md_cartridge #(
     wire        sd_wrh1_eff;
     wire        sd_req1_eff;
 
+    // Synchronize clk_sys reset into clk_md domain to eliminate high-fanout cross-clock reset paths
+    reg reset_sdram_md = 1'b1;
+    always @(posedge clk_md) reset_sdram_md <= reset_sdram;
+
     md_sdram #(
         .INIT_WAIT_CYCLES (SDRAM_INIT_WAIT)
     ) u_sdram (
         .clk          (clk_md),
         .clk_out      (clk_sdram_out),
-        .init         (reset_sdram),
+        .init         (reset_sdram_md),
         .ready        (sdram_ready_md),
 
         .SDRAM_DQ_IN  (sdram_data_in),
@@ -402,9 +406,9 @@ module md_cartridge #(
     // eliminates the extra register stage between cart_rd_r1 and CMD_ACTIVE so VDP DMA
     // achieves 8-cycle latency (zero late reads on 9-cycle slots) while keeping all
     // launch/address logic strictly FF-to-FF (< 6 ns at 107.37 MHz).
-    wire launch_rd  = !reset_sdram && !reset_core && cart_rd_rise && sd_port1_idle;
-    wire launch_wr  = !reset_sdram && !reset_core && !cart_rd_rise && cart_wr_rise && sd_port1_idle;
-    wire launch_q   = !reset_sdram && !reset_core && !cart_rd_rise && !cart_wr_rise && q_valid && sd_port1_idle;
+    wire launch_rd  = !reset_sdram_md && !reset_core && cart_rd_rise && sd_port1_idle;
+    wire launch_wr  = !reset_sdram_md && !reset_core && !cart_rd_rise && cart_wr_rise && sd_port1_idle;
+    wire launch_q   = !reset_sdram_md && !reset_core && !cart_rd_rise && !cart_wr_rise && q_valid && sd_port1_idle;
     wire launch_any = launch_rd || launch_wr || launch_q;
 
     assign sd_req1_eff  = launch_any ? ~cart_sd_req : cart_sd_req;
@@ -421,7 +425,7 @@ module md_cartridge #(
                           launch_q  ? q_wrh : cart_sd_wrh;
 
     always @(posedge clk_md) begin
-        if (reset_sdram) begin
+        if (reset_sdram_md) begin
             cart_sd_req     <= 1'b0;
             cart_sd_addr    <= 24'd0;
             cart_sd_din     <= 16'd0;
